@@ -1,0 +1,8 @@
+# Install with: pip install -r requirements.txt
+SpeechRecognition
+PyAudio
+pywin32
+ollama
+piper-tts
+pyttsx3
+pythoncom 
