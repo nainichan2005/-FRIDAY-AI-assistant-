@@ -1,5 +1,5 @@
 # Starting point: wake word -> record -> transcribe -> act -> speak.
-import io                         # for BytesIO
+import json                  # for Vosk results
 import os                        # for os._exit
 import re                       # for regex
 import threading               # for running the assistant in a separate thread
@@ -27,6 +27,17 @@ def transcribe(recognizer, audio):
     return " ".join(re.sub(r"[^\w\s']", " ", text).split())
 
 
+def heard_wake(model, audio):
+    """Check for the wake word on this computer, without sending audio away."""
+    from vosk import KaldiRecognizer
+    rec = KaldiRecognizer(model, 16000)
+    text = ""
+    if rec.AcceptWaveform(audio.get_raw_data(convert_rate=16000, convert_width=2)):
+        text = json.loads(rec.Result())["text"]
+    text += " " + json.loads(rec.FinalResult())["text"]
+    return config.WAKE_PHRASE.lower() in text.split()
+
+
 def extract_command(text):
     """Return the command spoken with the wake word, or None if it wasn't said."""
     match = re.search(rf"\b{config.WAKE_PHRASE.lower()}\b", text)
@@ -45,7 +56,13 @@ def assistant():
     memory.setup()
     voice = Voice()
     r = sr.Recognizer()
-    r.pause_threshold = 1.2  # seconds of silence that end a command
+    r.pause_threshold = 0.8  # seconds of silence that end a command
+
+    # Load the offline wake word model, if it has been downloaded.
+    wake_model = None
+    if os.path.isdir(config.VOSK_MODEL):
+        from vosk import Model
+        wake_model = Model(config.VOSK_MODEL)
 
     # Open the chosen microphone.
     def open_mic():
@@ -55,7 +72,10 @@ def assistant():
     def say(text):
         ui.set_status("Speaking")
         ui.add_message(config.NAME, text)
+        start = time.time()
         voice.speak(text)
+        print(f"[speaking took {time.time() - start:.1f}s]")
+        ui.set_status("Thinking")  # until the next sentence or listening
 
     # Act on one command, whether it was spoken or typed.
     def handle(command):
@@ -67,18 +87,25 @@ def assistant():
             os._exit(0)
         # Try the website shortcuts first, then ask the AI.
         if not open_source.processCommand(command.lower(), say):
-            say(brain.think(command))
+            brain.think(command, say)
 
     # Measure background noise once.
-    with open_mic() as source:
-        r.adjust_for_ambient_noise(source, duration=1)
-    say(f"{config.NAME} is ready. Say {config.WAKE_PHRASE} to wake me.")
+    # Without a working microphone, typed commands still work.
+    try:
+        with open_mic() as source:
+            r.adjust_for_ambient_noise(source, duration=1)
+        say(f"{config.NAME} is ready. Say {config.WAKE_PHRASE} to wake me.")
+    except (OSError, AttributeError) as e:
+        print("Microphone error:", e)
+        ui.set_mic(False)
+        say("I can't use the microphone, so please type your commands.")
     # Time until which no wake word is needed (0 = it is needed now).
     active_until = 0
 
     # Each pass handles reminders, then one sentence.
     while True:
         try:
+            ui.stop.clear()  # a past Stop doesn't mute new speech
             for text in memory.due_reminders():
                 say(f"Reminder: {text}")
 
@@ -96,11 +123,15 @@ def assistant():
             ui.set_status("Waiting" if waiting else "Listening")
             # the mic is closed while speaking, so it doesn't hear itself
             with open_mic() as source:
-                audio = r.listen(source, timeout=3, phrase_time_limit=8)
+                audio = r.listen(source, timeout=3, phrase_time_limit=6)
 
             if not ui.mic_on:
                 continue  # switched off while recording
+            if waiting and wake_model and not heard_wake(wake_model, audio):
+                continue  # nothing is sent to Google
+            start = time.time()
             text = transcribe(r, audio)
+            print(f"[Google took {time.time() - start:.1f}s]")
             if not text:
                 continue
             if config.DEBUG_WAKE:
@@ -132,6 +163,7 @@ def assistant():
             print("Error:", e)
             ui.set_status("Error")
             say("Sorry, something went wrong.")
+            time.sleep(5)  # don't repeat the error constantly
 
 
 def run_assistant():

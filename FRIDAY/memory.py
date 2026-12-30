@@ -48,6 +48,15 @@ def add_reminder(text, minutes):
          (time.time() + minutes * 60, text))
 
 
+# All waiting reminders as (id, due time, text), soonest first.
+def list_reminders():
+    return _run("SELECT id, due, text FROM reminders ORDER BY due")
+
+
+def delete_reminder(row_id):
+    _run("DELETE FROM reminders WHERE id = ?", (row_id,))
+
+
 # Return reminders whose time has come, and delete them so they play once.
 def due_reminders():
     rows = _run("SELECT id, text FROM reminders WHERE due <= ?", (time.time(),))

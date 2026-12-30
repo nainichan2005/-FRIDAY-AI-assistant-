@@ -5,4 +5,5 @@ pywin32
 ollama
 piper-tts
 pyttsx3
-pythoncom 
+pywebview
+vosk

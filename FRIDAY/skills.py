@@ -1,12 +1,16 @@
 # Actions the AI can perform. It reads each function's docstring to decide
 # which one to use, so keep those descriptions clear.
 import ctypes
+import json
 import os
 import subprocess
 import webbrowser
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from urllib.parse import quote_plus
+from urllib.request import urlopen
 
+import config
 import memory
 
 # Only apps listed here can be opened. Add your own.
@@ -131,6 +135,95 @@ def open_folder(name: str) -> str:
     return f"I couldn't find a folder called {wanted}."
 
 
+def list_reminders() -> str:
+    """List the reminders and timers that are waiting."""
+    rows = memory.list_reminders()
+    if not rows:
+        return "You have no reminders."
+    return "Your reminders: " + "; ".join(
+        f"{text} at {datetime.fromtimestamp(due):%I:%M %p}" for _, due, text in rows)
+
+
+def cancel_reminder(words: str = "") -> str:
+    """Cancel a reminder or timer.
+
+    Args:
+        words: Words from the reminder, "all", or empty for the newest one
+    """
+    rows = memory.list_reminders()
+    words = words.lower().strip()
+    if words == "all":
+        matches = rows
+    elif words:
+        matches = [row for row in rows if words in row[2].lower()][:1]
+    else:
+        matches = sorted(rows)[-1:]  # highest id is the newest
+    for row_id, _, _ in matches:
+        memory.delete_reminder(row_id)
+    if not matches:
+        return "I found no reminder to cancel."
+    return "Cancelled " + ", ".join(row[2] for row in matches) + "."
+
+
+def _download(url):
+    with urlopen(url, timeout=8) as response:
+        return response.read()
+
+
+def get_weather(city: str = "") -> str:
+    """Get the current weather.
+
+    Args:
+        city: City name, or empty for the home city
+    """
+    city = city.strip() or config.CITY
+    try:
+        found = json.loads(_download(
+            "https://geocoding-api.open-meteo.com/v1/search?count=1&name="
+            + quote_plus(city))).get("results")
+        if not found:
+            return f"I couldn't find {city}."
+        place = found[0]
+        now = json.loads(_download(
+            "https://api.open-meteo.com/v1/forecast"
+            f"?latitude={place['latitude']}&longitude={place['longitude']}"
+            "&current=temperature_2m,precipitation"))["current"]
+    except (OSError, ValueError, KeyError):
+        return "I couldn't get the weather right now."
+    rain = "with rain" if now["precipitation"] > 0 else "with no rain"
+    return f"{place['name']} is {now['temperature_2m']} degrees Celsius {rain}."
+
+
+def get_news() -> str:
+    """Get today's top news headlines."""
+    try:
+        feed = ET.fromstring(_download(
+            "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"))
+    except (OSError, ET.ParseError):
+        return "I couldn't get the news right now."
+    titles = [item.findtext("title") for item in feed.findall("./channel/item")]
+    titles = [title for title in titles if title][:3]  # skip missing ones
+    if not titles:
+        return "I found no headlines."
+    return "Top headlines: " + ". ".join(titles) + "."
+
+
+def run_routine(name: str) -> str:
+    """Run a saved routine that opens several things together.
+
+    Args:
+        name: Routine name, for example: start work
+    """
+    steps = config.ROUTINES.get(name.lower().strip())
+    if not steps:
+        return "I don't have that routine."
+    actions = {"folder": open_folder, "app": open_app, "site": open_site}
+    for kind, target in steps:
+        actions[kind](target)
+    return f"Running {name}."
+
+
 # Only functions in this list are offered to the AI.
 ALL_SKILLS = [get_time_and_date, open_site, open_app, search_web,
-              change_volume, remember, set_reminder, open_folder]
+              change_volume, remember, set_reminder, open_folder,
+              list_reminders, cancel_reminder, get_weather, get_news, run_routine]

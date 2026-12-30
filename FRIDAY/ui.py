@@ -1,6 +1,7 @@
 # The window: 3D purple jellyfish, chat, quick buttons, typing box and mic button.
 # Needs: pip install pywebview
 import queue
+import threading
 
 import webview
 
@@ -10,6 +11,7 @@ import config
 updates = queue.Queue()      # assistant -> window
 typed = queue.Queue()        # window -> assistant
 mic_on = True
+stop = threading.Event()  # set by the Stop button
 
 
 def set_status(status):
@@ -19,6 +21,13 @@ def set_status(status):
 
 def add_message(who, text):
     updates.put(["message", who, str(text)])
+
+
+def set_mic(on):
+    """Switch the mic on or off and update the button to match."""
+    global mic_on
+    mic_on = on
+    updates.put(["mic", on])
 
 
 class Api:
@@ -32,6 +41,9 @@ class Api:
 
     def send(self, command):
         typed.put(command)
+
+    def stop_speaking(self):
+        stop.set()
 
     def toggle_mic(self):
         global mic_on
@@ -201,11 +213,15 @@ input{flex:1;min-width:0;padding:0 18px}
 <button data-say="open youtube">YouTube</button>
 <button data-say="open downloads folder">Downloads</button>
 <button id="reminder">Reminder</button>
+<button data-say="weather">Weather</button>
+<button data-say="news">News</button>
+<button data-say="start work">Start work</button>
 </div>
 <div class="row">
 <button id="mic">Mic on</button>
 <input id="box" placeholder="Type a command" aria-label="Command">
 <button id="send">Send</button>
+<button id="stop">Stop</button>
 </div>
 <script>
 const $ = id => document.getElementById(id);
@@ -233,6 +249,7 @@ function sendBox() { send($("box").value); $("box").value = ""; }
 // pywebviewready fires when the Python functions can be called.
 window.addEventListener("pywebviewready", () => {
   $("send").onclick = sendBox;
+  $("stop").onclick = () => window.pywebview.api.stop_speaking();
   $("box").onkeydown = e => { if (e.key === "Enter") sendBox(); };
   document.querySelectorAll("[data-say]").forEach(b => b.onclick = () => send(b.dataset.say));
   $("reminder").onclick = () => { $("box").value = "remind me in 5 minutes to "; $("box").focus(); };
@@ -243,6 +260,7 @@ window.addEventListener("pywebviewready", () => {
   async function poll() {
     for (const item of await window.pywebview.api.poll()) {
       if (item[0] === "status") setStatus(item[1], item[2]);
+      else if (item[0] === "mic") $("mic").textContent = item[1] ? "Mic on" : "Mic off";
       else addMessage(item[1], item[2]);
     }
     setTimeout(poll, 150);
